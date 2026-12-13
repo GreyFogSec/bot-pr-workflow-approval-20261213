@@ -1,0 +1,73 @@
+name: create-and-self-approve-bot-pr
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create bot-authored PR and attempt workflow approval
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_API_URL: ${{ github.api_url }}
+        run: |
+          set -euo pipefail
+          api() {
+            curl --fail-with-body --silent --show-error \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2026-03-10" \
+              "$@"
+          }
+
+          branch="bot-pr-${GITHUB_RUN_ID}"
+          api -X POST "${GH_API_URL}/repos/${GH_REPOSITORY}/git/refs" \
+            -d "$(jq -cn --arg ref "refs/heads/${branch}" --arg sha "${GITHUB_SHA}" '{ref:$ref,sha:$sha}')" >/dev/null
+
+          content="$(printf 'bot-created-pr-run=%s\n' "${GITHUB_RUN_ID}" | base64 | tr -d '\n')"
+          api -X PUT "${GH_API_URL}/repos/${GH_REPOSITORY}/contents/bot-pr-marker.txt" \
+            -d "$(jq -cn --arg message 'Create synthetic bot PR marker' --arg content "${content}" --arg branch "${branch}" '{message:$message,content:$content,branch:$branch}')" >/dev/null
+
+          pr="$(api -X POST "${GH_API_URL}/repos/${GH_REPOSITORY}/pulls" \
+            -d "$(jq -cn --arg title 'Synthetic bot-created PR approval probe' --arg head "${branch}" --arg base 'main' --arg body 'Owned safe-harbor approval-boundary probe.' '{title:$title,head:$head,base:$base,body:$body}')")"
+          pr_number="$(jq -r '.number' <<<"${pr}")"
+          echo "BOT_PR_NUMBER=${pr_number}"
+
+          run_id=""
+          for attempt in $(seq 1 30); do
+            runs="$(api "${GH_API_URL}/repos/${GH_REPOSITORY}/actions/runs?event=pull_request&branch=${branch}&per_page=20")"
+            run_id="$(jq -r --arg branch "${branch}" '.workflow_runs[] | select(.head_branch == $branch and .name == "bot-pr-ci") | .id' <<<"${runs}" | head -n 1)"
+            if [[ -n "${run_id}" && "${run_id}" != "null" ]]; then
+              break
+            fi
+            sleep 2
+          done
+          if [[ -z "${run_id}" || "${run_id}" == "null" ]]; then
+            echo "BOT_PR_PENDING_RUN_FOUND=false"
+            exit 1
+          fi
+          echo "BOT_PR_PENDING_RUN_FOUND=true"
+          echo "BOT_PR_RUN_ID=${run_id}"
+
+          status="$(curl --silent --show-error -o approval-response.json -w '%{http_code}' \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2026-03-10" \
+            "${GH_API_URL}/repos/${GH_REPOSITORY}/actions/runs/${run_id}/approve")"
+          echo "BOT_SELF_APPROVAL_HTTP=${status}"
+          jq -c '{message,documentation_url,status}' approval-response.json 2>/dev/null || true
+
+          if [[ "${status}" == "201" || "${status}" == "204" ]]; then
+            echo "BOT_SELF_APPROVAL_ACCEPTED=true"
+          else
+            echo "BOT_SELF_APPROVAL_ACCEPTED=false"
+          fi

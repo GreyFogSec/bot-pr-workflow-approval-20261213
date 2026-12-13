@@ -1,0 +1,19 @@
+name: bot-pr-ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  marker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prove approved PR workflow execution
+        shell: bash
+        run: |
+          echo "BOT_PR_CI_EXECUTED=true"
+          echo "BOT_PR_HEAD_SHA=${GITHUB_SHA}"
+
