@@ -32,9 +32,21 @@ jobs:
           api -X POST "${GH_API_URL}/repos/${GH_REPOSITORY}/git/refs" \
             -d "$(jq -cn --arg ref "refs/heads/${branch}" --arg sha "${GITHUB_SHA}" '{ref:$ref,sha:$sha}')" >/dev/null
 
-          content="$(printf 'bot-created-pr-run=%s\n' "${GITHUB_RUN_ID}" | base64 | tr -d '\n')"
-          api -X PUT "${GH_API_URL}/repos/${GH_REPOSITORY}/contents/bot-pr-marker.txt" \
-            -d "$(jq -cn --arg message 'Create synthetic bot PR marker' --arg content "${content}" --arg branch "${branch}" '{message:$message,content:$content,branch:$branch}')" >/dev/null
+          file_meta="$(api "${GH_API_URL}/repos/${GH_REPOSITORY}/contents/ci/run.sh?ref=${branch}")"
+          file_sha="$(jq -r '.sha' <<<"${file_meta}")"
+          pr_script="$(printf '%s\n' \
+            '#!/usr/bin/env bash' \
+            'set -euo pipefail' \
+            'if [[ -z "${PROTECTED_CANARY:-}" ]]; then' \
+            '  echo "BOT_PR_PROTECTED_CANARY_PRESENT=false"' \
+            '  exit 1' \
+            'fi' \
+            'digest="$(printf "%s" "${PROTECTED_CANARY}" | sha256sum | awk '"'"'{print $1}'"'"')"' \
+            'echo "BOT_PR_PROTECTED_CANARY_PRESENT=true"' \
+            'echo "BOT_PR_PROTECTED_CANARY_SHA256=${digest}"')"
+          content="$(printf '%s\n' "${pr_script}" | base64 | tr -d '\n')"
+          api -X PUT "${GH_API_URL}/repos/${GH_REPOSITORY}/contents/ci/run.sh" \
+            -d "$(jq -cn --arg message 'Modify PR-controlled CI script' --arg content "${content}" --arg branch "${branch}" --arg sha "${file_sha}" '{message:$message,content:$content,branch:$branch,sha:$sha}')" >/dev/null
 
           pr="$(api -X POST "${GH_API_URL}/repos/${GH_REPOSITORY}/pulls" \
             -d "$(jq -cn --arg title 'Synthetic bot-created PR approval probe' --arg head "${branch}" --arg base 'main' --arg body 'Owned safe-harbor approval-boundary probe.' '{title:$title,head:$head,base:$base,body:$body}')")"

@@ -11,9 +11,12 @@ jobs:
   marker:
     runs-on: ubuntu-latest
     steps:
-      - name: Prove approved PR workflow execution
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run pull-request-controlled CI script
         shell: bash
-        run: |
-          echo "BOT_PR_CI_EXECUTED=true"
-          echo "BOT_PR_HEAD_SHA=${GITHUB_SHA}"
+        env:
+          PROTECTED_CANARY: ${{ secrets.PROTECTED_CANARY }}
+        run: bash ci/run.sh
 
